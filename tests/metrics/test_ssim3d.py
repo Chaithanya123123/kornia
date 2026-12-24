@@ -228,6 +228,20 @@ class TestSSIM3d(BaseTester):
         tolerance = {"rtol": 1e-12, "atol": 1e-12} if dtype == torch.float64 else {}
         self.assert_close(actual, expected, **tolerance)
 
+    @pytest.mark.parametrize("padding", ["same", "valid"])
+    def test_samples_and_channels_are_scored_independently(self, padding, device, dtype):
+        # The local moments of every channel are filtered in one call, so neither channels nor samples may mix.
+        generator = torch.Generator().manual_seed(0)
+        img1 = torch.rand(2, 3, 6, 7, 9, generator=generator).to(device=device, dtype=dtype)
+        img2 = torch.rand(2, 3, 6, 7, 9, generator=generator).to(device=device, dtype=dtype)
+
+        actual = kornia.metrics.ssim3d(img1, img2, 5, padding=padding)
+        for b in range(2):
+            for c in range(3):
+                pair = img1[b : b + 1, c : c + 1], img2[b : b + 1, c : c + 1]
+                expected = kornia.metrics.ssim3d(*pair, 5, padding=padding)
+                self.assert_close(actual[b : b + 1, c : c + 1], expected)
+
     @pytest.mark.applies_to(dtypes=("float64",), reason="the pair needs a float64 argument")
     def test_mixed_float32_float64_pair_is_computed_in_float64(self, device, dtype):
         # A float32/float64 pair is filtered in float64, the result dtype, with a float64 window, whichever argument

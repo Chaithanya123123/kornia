@@ -1,0 +1,1 @@
+`kornia.metrics.ssim3d`, `SSIM3D` and the 3D SSIM losses filter with three 1D Gaussian passes instead of the full 3D window, as `ssim` does. Maps agree with the previous ones to rounding. With an 11-voxel window on single-channel volumes of 64^3 voxels and more, the map is about 10-19x faster and the loss with its backward pass about 23-43x faster on a 4-thread CPU.

@@ -22,7 +22,7 @@ import torch.nn.functional as F
 from torch import nn
 
 from kornia.core.check import KORNIA_CHECK, KORNIA_CHECK_IS_TENSOR, KORNIA_CHECK_SHAPE
-from kornia.filters import filter3d, get_gaussian_kernel3d
+from kornia.filters import filter3d, get_gaussian_kernel1d
 from kornia.filters.filter import _VALID_PADDING, _compute_padding
 
 
@@ -39,6 +39,17 @@ def _crop(img: torch.Tensor, cropping_shape: List[int]) -> torch.Tensor:
             -cropping_shape[1],
         ),
     )
+
+
+def _gaussian_blur(volume: torch.Tensor, kernel: torch.Tensor) -> torch.Tensor:
+    """Blur a volume along W, H and D in turn with the ``(1, K)`` window, reflecting the border.
+
+    The Gaussian window is the outer product of its 1D windows and the reflected border extends each axis on its own,
+    so the three passes compute the full 3D filter with ``3 * K`` taps per voxel in place of ``K ** 3``.
+    """
+    volume = filter3d(volume, kernel[:, None, None, :], border_type="reflect")
+    volume = filter3d(volume, kernel[:, None, :, None], border_type="reflect")
+    return filter3d(volume, kernel[:, :, None, None], border_type="reflect")
 
 
 def ssim3d(
@@ -129,43 +140,25 @@ def ssim3d(
     img1, img2 = img1.to(compute_dtype), img2.to(compute_dtype)
 
     # prepare kernel
-    kernel: torch.Tensor = get_gaussian_kernel3d(
-        (window_size, window_size, window_size), (1.5, 1.5, 1.5), device=img1.device, dtype=compute_dtype
-    )
+    kernel: torch.Tensor = get_gaussian_kernel1d(window_size, 1.5, device=img1.device, dtype=compute_dtype)
 
     # compute coefficients
     C1: float = (0.01 * max_val) ** 2
     C2: float = (0.03 * max_val) ** 2
 
-    # compute local mean per channel
+    # compute the local moments per channel: filtering all five in one grouped convolution shares its overhead
     with torch.autocast(device_type=img1.device.type, enabled=False):
-        mu1: torch.Tensor = filter3d(img1, kernel, border_type="reflect")
-        mu2: torch.Tensor = filter3d(img2, kernel, border_type="reflect")
+        moments = _gaussian_blur(torch.cat([img1, img2, img1**2, img2**2, img1 * img2], 1), kernel)
 
-    cropping_shape: List[int] = []
     if padding == "valid":
-        depth, height, width = kernel.shape[-3:]
-        cropping_shape = _compute_padding([depth, height, width])
-        mu1 = _crop(mu1, cropping_shape)
-        mu2 = _crop(mu2, cropping_shape)
-    elif padding == "same":
-        pass
+        depth = height = width = kernel.shape[-1]
+        moments = _crop(moments, _compute_padding([depth, height, width]))
+
+    mu1, mu2, mu_img1_sq, mu_img2_sq, mu_img1_img2 = moments.chunk(5, 1)
 
     mu1_sq = mu1**2
     mu2_sq = mu2**2
     mu1_mu2 = mu1 * mu2
-
-    with torch.autocast(device_type=img1.device.type, enabled=False):
-        mu_img1_sq = filter3d(img1**2, kernel, border_type="reflect")
-        mu_img2_sq = filter3d(img2**2, kernel, border_type="reflect")
-        mu_img1_img2 = filter3d(img1 * img2, kernel, border_type="reflect")
-
-    if padding == "valid":
-        mu_img1_sq = _crop(mu_img1_sq, cropping_shape)
-        mu_img2_sq = _crop(mu_img2_sq, cropping_shape)
-        mu_img1_img2 = _crop(mu_img1_img2, cropping_shape)
-    elif padding == "same":
-        pass
 
     # compute local sigma per channel
     sigma1_sq = mu_img1_sq - mu1_sq
